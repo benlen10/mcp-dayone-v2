@@ -653,3 +653,122 @@ class DayOneTools:
             raise DayOneError(f"Failed to get entries by date: {e}")
         except ValueError as e:
             raise DayOneError(f"Date parsing error: {e}")
+
+    def get_entry_by_uuid(self, entry_uuid: str) -> Optional[Dict[str, Any]]:
+        """Get a specific entry by UUID from the database.
+        
+        Args:
+            entry_uuid: UUID of the entry to retrieve
+            
+        Returns:
+            Entry dictionary with metadata, or None if not found
+            
+        Raises:
+            DayOneError: If database access fails
+        """
+        try:
+            conn = self._get_db_connection()
+            cursor = conn.cursor()
+            
+            cursor.execute("""
+                SELECT 
+                    e.ZUUID as uuid,
+                    e.ZRICHTEXTJSON as rich_text,
+                    e.ZMARKDOWNTEXT as markdown_text,
+                    e.ZCREATIONDATE as creationDate,
+                    e.ZMODIFIEDDATE as modifiedDate,
+                    e.ZSTARRED as starred,
+                    e.ZTIMEZONE as timeZone,
+                    j.ZNAME as journal_name,
+                    e.ZLOCATION as location,
+                    e.ZWEATHER as weather
+                FROM ZENTRY e
+                LEFT JOIN ZJOURNAL j ON e.ZJOURNAL = j.Z_PK
+                WHERE e.ZUUID = ?
+            """, (entry_uuid,))
+            
+            row = cursor.fetchone()
+            if not row:
+                conn.close()
+                return None
+            
+            # Extract text content
+            text_content = self._extract_text_content(row['rich_text'], row['markdown_text'])
+            
+            entry = {
+                'uuid': row['uuid'],
+                'text': text_content or '',
+                'creation_date': datetime.fromtimestamp(row['creationDate'] + 978307200) if row['creationDate'] else None,
+                'modified_date': datetime.fromtimestamp(row['modifiedDate'] + 978307200) if row['modifiedDate'] else None,
+                'starred': bool(row['starred']),
+                'timezone': str(row['timeZone']) if row['timeZone'] else None,
+                'journal_name': row['journal_name'] or 'Default',
+                'has_location': bool(row['location']),
+                'has_weather': bool(row['weather'])
+            }
+            
+            # Get tags for this entry
+            entry['tags'] = self._get_entry_tags(cursor, row['uuid'])
+            
+            conn.close()
+            return entry
+            
+        except sqlite3.Error as e:
+            raise DayOneError(f"Failed to get entry by UUID: {e}")
+
+    def update_entry(
+        self,
+        entry_uuid: str,
+        content: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        starred: Optional[bool] = None,
+        preserve_date: bool = True
+    ) -> str:
+        """Update an existing journal entry by creating a replacement.
+        
+        Note: Due to Day One CLI limitations, this creates a new entry with updated content.
+        The original entry cannot be deleted via CLI, so you'll have both entries.
+        
+        Args:
+            entry_uuid: UUID of the entry to update
+            content: New content for the entry (if None, keeps original)
+            tags: New tags for the entry (if None, keeps original)
+            starred: New starred status (if None, keeps original)
+            preserve_date: Whether to preserve the original creation date
+            
+        Returns:
+            UUID of the new (replacement) entry
+            
+        Raises:
+            DayOneError: If entry not found or update fails
+        """
+        # First, get the existing entry
+        existing_entry = self.get_entry_by_uuid(entry_uuid)
+        if not existing_entry:
+            raise DayOneError(f"Entry with UUID {entry_uuid} not found")
+        
+        # Prepare updated values, falling back to existing values
+        updated_content = content if content is not None else existing_entry['text']
+        updated_tags = tags if tags is not None else existing_entry['tags']
+        updated_starred = starred if starred is not None else existing_entry['starred']
+        
+        # Prepare date - use original creation date if preserving
+        updated_date = None
+        if preserve_date and existing_entry['creation_date']:
+            updated_date = existing_entry['creation_date'].strftime('%Y-%m-%d %H:%M:%S')
+        
+        # Create the replacement entry
+        try:
+            new_uuid = self.create_entry(
+                content=updated_content,
+                tags=updated_tags if updated_tags else None,
+                date=updated_date,
+                journal=existing_entry['journal_name'] if existing_entry['journal_name'] != 'Default' else None,
+                starred=updated_starred if updated_starred else None,
+                timezone=existing_entry['timezone']
+            )
+            
+            return new_uuid
+            
+        except DayOneError as e:
+            raise DayOneError(f"Failed to create replacement entry: {e}")

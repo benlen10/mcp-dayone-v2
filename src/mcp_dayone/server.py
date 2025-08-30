@@ -73,6 +73,13 @@ class GetEntriesByDateArgs(BaseModel):
     target_date: str = Field(description="Target date in MM-DD or YYYY-MM-DD format (e.g., '06-14' for June 14th)")
     years_back: int = Field(default=5, description="How many years back to search (default 5)")
 
+class UpdateEntryArgs(BaseModel):
+    entry_uuid: str = Field(description="UUID of the entry to update")
+    content: str = Field(default="", description="New content for the entry (leave empty to keep existing)")
+    tags: list[str] = Field(default=[], description="New tags for the entry (leave empty to keep existing)")
+    starred: bool = Field(default=None, description="New starred status (leave as null to keep existing)")
+    preserve_date: bool = Field(default=True, description="Whether to preserve the original creation date")
+
 # Global Day One tools instance
 dayone_tools: DayOneTools = None
 
@@ -128,6 +135,11 @@ def get_available_tools() -> list[Tool]:
             name="get_entries_by_date",
             description="Get journal entries for a specific date across multiple years ('On This Day' feature)",
             inputSchema=GetEntriesByDateArgs.model_json_schema(),
+        ),
+        Tool(
+            name="update_journal_entry",
+            description="Update an existing journal entry (creates replacement due to CLI limitations)",
+            inputSchema=UpdateEntryArgs.model_json_schema(),
         ),
     ]
 
@@ -438,6 +450,34 @@ async def handle_get_entries_by_date(args: GetEntriesByDateArgs) -> list[TextCon
             text=f"Error getting entries by date: {str(e)}"
         )]
 
+async def handle_update_journal_entry(args: UpdateEntryArgs) -> list[TextContent]:
+    """Handle updating an existing journal entry."""
+    try:
+        # Prepare arguments for the update
+        content = args.content if args.content else None
+        tags = args.tags if args.tags else None
+        starred = args.starred if args.starred is not None else None
+        
+        new_uuid = dayone_tools.update_entry(
+            entry_uuid=args.entry_uuid,
+            content=content,
+            tags=tags,
+            starred=starred,
+            preserve_date=args.preserve_date
+        )
+        
+        return [TextContent(
+            type="text",
+            text=f"Entry updated successfully. New UUID: {new_uuid}\n"
+                 f"Note: Due to Day One CLI limitations, a new entry was created with the updated content. "
+                 f"The original entry (UUID: {args.entry_uuid}) still exists and may need to be manually deleted from the Day One app."
+        )]
+        
+    except DayOneError as e:
+        return [TextContent(
+            type="text",
+            text=f"Error updating entry: {str(e)}"
+        )]
 
 
 async def main():
@@ -494,6 +534,9 @@ async def main():
                 elif name == "get_entries_by_date":
                     args = GetEntriesByDateArgs(**arguments)
                     return await handle_get_entries_by_date(args)
+                elif name == "update_journal_entry":
+                    args = UpdateEntryArgs(**arguments)
+                    return await handle_update_journal_entry(args)
                 else:
                     raise ValueError(f"Unknown tool: {name}")
             
